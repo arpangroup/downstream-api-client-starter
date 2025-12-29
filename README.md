@@ -31,3 +31,256 @@ I will have implementation of below endpoints in my api-client.
 ````text
 create a spring boot project with all of this
 ````
+
+````
+com.company.downstream
+│
+├── autoconfig
+│   └── ApiClientAutoConfiguration
+│
+├── common
+│   ├── BaseApiClient
+│   ├── OAuthTokenProvider
+│   ├── DefaultOAuthTokenProvider
+│   └── RestTemplateConfig
+│
+├── config
+│   ├── DownstreamProperties
+│   ├── OAuthProperties
+│
+├── arr
+│   ├── ArrClient
+│   ├── ArrClientImpl
+│   ├── ArrProperties
+│   └── dto
+│
+├── cis
+│   ├── CisClient
+│   ├── CisClientImpl
+│   ├── CisProperties
+│   └── dto
+│
+├── pis
+│   ├── PisClient
+│   ├── PisClientImpl
+│   ├── PisProperties
+│   └── dto
+
+````
+
+# 4️⃣ Configuration Properties (Core)
+DownstreamProperties.java
+````java
+@ConfigurationProperties(prefix = "downstream")
+@Getter @Setter
+public class DownstreamProperties {
+    private Apis apis = new Apis();
+
+    @Getter @Setter
+    public static class Apis {
+        private Api cis = new Api();
+        private Api arr = new Api();
+        private Api pis = new Api();
+    }
+
+    @Getter @Setter
+    public static class Api {
+        private boolean enabled;
+    }
+}
+````
+---
+OAuthProperties.java
+````java
+@ConfigurationProperties(prefix = "downstream.oauth")
+@Getter @Setter
+public class OAuthProperties {
+    private Map<String, OAuthConfig> configs = new HashMap<>();
+
+    @Getter @Setter
+    public static class OAuthConfig {
+        private String tokenUrl;
+        private String clientId;
+        private String clientSecret;
+    }
+}
+````
+
+# 5️⃣ OAuth Token Provider (Reusable)
+````java
+public interface OAuthTokenProvider {
+    String getToken(String apiName);
+}
+````
+````java
+public class DefaultOAuthTokenProvider implements OAuthTokenProvider {
+
+    private final OAuthProperties properties;
+
+    public DefaultOAuthTokenProvider(OAuthProperties properties) {
+        this.properties = properties;
+    }
+
+    @Override
+    public String getToken(String apiName) {
+        // 🔹 Real impl: call tokenUrl, cache token, refresh on expiry
+        return "mock-oauth-token-for-" + apiName;
+    }
+}
+````
+
+---
+
+# 6️⃣ Base API Client (All APIs Extend This)
+````java
+public abstract class BaseApiClient {
+
+    protected final RestTemplate restTemplate;
+    protected final OAuthTokenProvider tokenProvider;
+
+    protected BaseApiClient(
+            RestTemplate restTemplate,
+            OAuthTokenProvider tokenProvider
+    ) {
+        this.restTemplate = restTemplate;
+        this.tokenProvider = tokenProvider;
+    }
+
+    protected <T> T post(
+            String apiName,
+            String url,
+            Object request,
+            Class<T> responseType
+    ) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(tokenProvider.getToken(apiName));
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        return restTemplate.exchange(
+                url,
+                HttpMethod.POST,
+                new HttpEntity<>(request, headers),
+                responseType
+        ).getBody();
+    }
+}
+````
+
+# 7️⃣ CIS API Implementation (Example)
+CisClient.java
+````java
+public class CisClientImpl extends BaseApiClient implements CisClient {
+
+    private final CisProperties properties;
+
+    public CisClientImpl(
+            RestTemplate restTemplate,
+            OAuthTokenProvider tokenProvider,
+            CisProperties properties
+    ) {
+        super(restTemplate, tokenProvider);
+        this.properties = properties;
+    }
+
+    @Override
+    public CisResponse getCustomer(String accountId) {
+        return post(
+                "cis",
+                properties.getBaseUrl() + "/customer",
+                Map.of("accountId", accountId),
+                CisResponse.class
+        );
+    }
+}
+````
+
+CisProperties.java
+````java
+@ConfigurationProperties(prefix = "downstream.cis")
+@Getter @Setter
+public class CisProperties {
+    private String baseUrl;
+}
+````
+
+---
+
+# 8️⃣ Auto-Configuration (Magic Part)
+````java
+@AutoConfiguration
+@EnableConfigurationProperties({
+        DownstreamProperties.class,
+        OAuthProperties.class,
+        CisProperties.class,
+        ArrProperties.class,
+        PisProperties.class
+})
+public class ApiClientAutoConfiguration {
+
+    @Bean
+    public RestTemplate restTemplate() {
+        return new RestTemplate();
+    }
+
+    @Bean
+    public OAuthTokenProvider tokenProvider(OAuthProperties props) {
+        return new DefaultOAuthTokenProvider(props);
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "downstream.apis.cis", name = "enabled", havingValue = "true")
+    public CisClient cisClient(
+            RestTemplate rt,
+            OAuthTokenProvider tp,
+            CisProperties props
+    ) {
+        return new CisClientImpl(rt, tp, props);
+    }
+
+    // Same pattern for ARR & PIS
+}
+````
+
+# 9️⃣ Spring Boot Auto-Load (IMPORTANT)
+````
+META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+````
+
+````
+com.company.downstream.autoconfig.ApiClientAutoConfiguration
+````
+
+# 🔟 How a Microservice Uses This
+application.yml
+````yaml
+downstream:
+  apis:
+    cis:
+      enabled: true
+    arr:
+      enabled: false
+    pis:
+      enabled: false
+
+  cis:
+    base-url: https://api.bank.com/cis
+
+  oauth:
+    configs:
+      cis:
+        token-url: https://auth/token
+        client-id: cis-client-id
+        client-secret: cis-secret
+````
+
+## Usage:
+````java
+@Service
+public class MyService {
+    private final CisClient cisClient;
+
+    public MyService(CisClient cisClient) {
+        this.cisClient = cisClient;
+    }
+}
+````
