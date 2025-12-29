@@ -32,6 +32,38 @@ I will have implementation of below endpoints in my api-client.
 create a spring boot project with all of this
 ````
 
+---
+# 1. What you want (restated)
+- One reusable API-client library
+- Multiple downstream APIs: ARR, CIS, PIS
+  - Each microservice:
+  - Uses the client as a dependency
+  - Enables only required APIs via properties
+- Easy to add new downstream APIs later
+- Zero duplicate implementation across services
+
+Uses its own OAuth clientId/secret
+
+
+---
+# 2. Recommended High-Level Design
+## ✅ Single API-Client Artifact
+Best choice → one artifact, modular internally
+
+### Why ❌ not multiple artifacts?
+- Version explosion
+- Cross-API shared OAuth & HTTP logic duplication
+- Harder onboarding for new microservices
+
+### Why ✅ single artifact?
+- Shared infra (OAuth, RestTemplate/WebClient)
+- Enable/disable APIs via config
+- Clean extensibility
+
+#### 👉 Internally split by modules/packages, not Maven artifacts.
+
+---
+# 3️⃣ Project Structure (API-Client)
 ````
 com.company.downstream
 │
@@ -67,6 +99,61 @@ com.company.downstream
 │   └── dto
 
 ````
+
+## Enable Only Required APIs (Key Requirement)
+````java
+downstream:
+  apis:
+    cis:
+      enabled: true
+    arr:
+      enabled: false
+    pis:
+      enabled: false
+````
+
+## Conditional bean creation
+````java
+@ConditionalOnProperty(
+  prefix = "downstream.apis.cis",
+  name = "enabled",
+  havingValue = "true"
+)
+@Bean
+public CisClient cisClient(...) {
+   return new CisClientImpl(...);
+}
+````
+#### 👉 If a microservice doesn’t enable CIS, no CIS beans load
+
+
+## OAuth Handling (Different ClientId per Microservice)
+Per-API OAuth config
+````yaml
+downstream:
+  oauth:
+    cis:
+      token-url: https://auth/token
+      client-id: cis-client-id
+      client-secret: cis-secret
+    arr:
+      token-url: https://auth/token
+      client-id: arr-client-id
+      client-secret: arr-secret
+````
+### OAuthTokenProvider (Reusable)
+````java
+public interface OAuthTokenProvider {
+    String getToken(String apiName);
+}
+`````
+````java
+public class DefaultOAuthTokenProvider implements OAuthTokenProvider {
+   // cache token per apiName
+}
+````
+
+
 
 # 4️⃣ Configuration Properties (Core)
 DownstreamProperties.java
